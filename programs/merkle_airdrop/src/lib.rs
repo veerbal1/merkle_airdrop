@@ -13,6 +13,9 @@ pub enum ErrorCode {
 
     #[msg("Invalid proof")]
     InvalidProof,
+
+    #[msg("Claim period has not ended yet")]
+    ClaimPeriodNotEnded,
 }
 
 mod state;
@@ -78,6 +81,37 @@ pub mod merkle_airdrop {
 
         Ok(())
     }
+
+    pub fn withdraw(ctx: Context<Withdraw>) -> Result<()> {
+        let config = &ctx.accounts.config;
+        let current_time = Clock::get()?.unix_timestamp;
+
+        // Ensure claim period has ended
+        require!(
+            current_time >= config.claim_end_time,
+            ErrorCode::ClaimPeriodNotEnded
+        );
+
+        // Get all tokens from vault
+        let vault_balance = ctx.accounts.vault.amount;
+
+        // Transfer all tokens from vault to admin
+        let signer_seeds = &[b"vault".as_ref(), &[config.vault_bump]];
+        let signer = &[&signer_seeds[..]];
+
+        let cpi_accounts = token::Transfer {
+            from: ctx.accounts.vault.to_account_info(),
+            to: ctx.accounts.admin_token_account.to_account_info(),
+            authority: ctx.accounts.vault.to_account_info(),
+        };
+
+        let cpi_program = ctx.accounts.token_program.to_account_info();
+        let cpi_ctx = CpiContext::new_with_signer(cpi_program, cpi_accounts, signer);
+
+        token::transfer(cpi_ctx, vault_balance)?;
+
+        Ok(())
+    }
 }
 
 #[derive(Accounts)]
@@ -121,5 +155,32 @@ pub struct Claim<'info> {
     pub user: Signer<'info>,
 
     pub system_program: Program<'info, System>,
+    pub token_program: Program<'info, Token>,
+}
+
+#[derive(Accounts)]
+pub struct Withdraw<'info> {
+    #[account(
+        seeds = [b"config"],
+        bump = config.bump,
+        has_one = admin
+    )]
+    pub config: Account<'info, AirdropConfig>,
+
+    #[account(
+        mut,
+        seeds = [b"vault"],
+        bump = config.vault_bump,
+        token::mint = config.mint,
+        token::authority = vault
+    )]
+    pub vault: Account<'info, TokenAccount>,
+
+    #[account(mut, token::mint = config.mint, token::authority = admin)]
+    pub admin_token_account: Account<'info, TokenAccount>,
+
+    #[account(mut)]
+    pub admin: Signer<'info>,
+
     pub token_program: Program<'info, Token>,
 }
